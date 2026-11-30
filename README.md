@@ -42,10 +42,16 @@ sessions), takes their most popular recordings as candidates, then scores them w
 preferences (tags, era, discovery, diversity).
 
 1. `pip install -r requirements.txt`
-2. Check the live responses for one MusicBrainz recording ID:
+2. Get a free ListenBrainz user token at https://listenbrainz.org/settings/ and set it as the
+   `LB_TOKEN` environment variable. The top-recordings (popularity) endpoint returns 401 without it.
+   - bash: `export LB_TOKEN="<token>"`
+   - PowerShell: `$env:LB_TOKEN="<token>"`
+
+   Never commit the token: keep it in the environment (or an untracked `.env`), not in the code.
+3. Check the live responses for one MusicBrainz recording ID:
    `python manage.py probe_listenbrainz <recording-mbid>`
    If a printed field is empty or an error appears, the field names in `recommender/lb_client.py` need adjusting.
-3. Run with real data:
+4. Run with real data:
    ```
    export NEXTTRACK_STRATEGY=similarity
    export LB_USER_AGENT="NextTrackFYP/0.1 (you@your-email)"
@@ -53,4 +59,4 @@ preferences (tags, era, discovery, diversity).
    curl -X POST localhost:8000/api/v1/next-track -H 'Content-Type: application/json' \
      -d '{"tracks":["<recording-mbid>"],"preferences":{"tags":["rock"],"diversity":0.7}}'
    ```
-Tests use fake responses and need no network: `python manage.py test` (20 tests).
+Tests use fake responses and need no network: `python manage.py test` (21 tests).

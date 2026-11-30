@@ -38,6 +38,8 @@ INSTALLED_APPS = [
     "django.contrib.sessions",
     "django.contrib.messages",
     "django.contrib.staticfiles",
+    "rest_framework",
+    "recommender",
 ]
 
 MIDDLEWARE = [
@@ -146,4 +148,7 @@ LB_SIMILARITY_ALGORITHM = os.environ.get(
     'session_based_days_7500_session_300_contribution_5_threshold_10_limit_100_filter_True_skip_30')
 # MetaBrainz asks API users to identify their app. Put your real contact here.
 LB_USER_AGENT = os.environ.get('LB_USER_AGENT', 'NextTrackFYP/0.1 (university project; contact: you@example.com)')
+# ListenBrainz user token (https://listenbrainz.org/settings/). Some endpoints, e.g. popularity,
+# now return 401 without one. Keep it in the environment, never in the repo.
+LB_TOKEN = os.environ.get('LB_TOKEN', '')
 LB_TIMEOUT = float(os.environ.get('LB_TIMEOUT', '10'))

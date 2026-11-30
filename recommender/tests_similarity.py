@@ -119,8 +119,16 @@ class ClientTests(SimpleTestCase):
     def test_top_recordings_parsed(self):
         rows = [{'recording_mbid': 'r1', 'recording_name': 'S', 'artist_name': 'B', 'total_listen_count': 7},
                 {'recording_mbid': 'r2', 'recording_name': 'T', 'artist_name': 'B', 'total_listen_count': 9}]
-        out = ListenBrainzClient(FakeSession(rows)).top_recordings('a')
+        sess = FakeSession(rows)
+        out = ListenBrainzClient(sess).top_recordings('a')
         self.assertEqual([r['mbid'] for r in out], ['r2', 'r1'])
+        self.assertTrue(sess.calls[0][1].endswith('/top-recordings-for-artist/a'))
+
+    @override_settings(LB_TOKEN='secret')
+    def test_token_sent_as_authorization_header(self):
+        sess = FakeSession([])
+        ListenBrainzClient(sess).top_recordings('a')
+        self.assertEqual(sess.calls[0][2]['headers']['Authorization'], 'Token secret')
 
     def test_metadata_parsed_and_posted(self):
         data = {'r1': {'recording': {'name': 'Song'},

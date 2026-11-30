@@ -28,10 +28,12 @@ class ListenBrainzClient:
         hit = self._cache.get(key)
         if hit and time.time() - hit[0] < self.ttl:
             return hit[1]
+        headers = {'User-Agent': settings.LB_USER_AGENT}
+        if settings.LB_TOKEN:
+            headers['Authorization'] = f'Token {settings.LB_TOKEN}'
         try:
             resp = self.session.request(method, url, params=params, json=body,
-                                        timeout=settings.LB_TIMEOUT,
-                                        headers={'User-Agent': settings.LB_USER_AGENT})
+                                        timeout=settings.LB_TIMEOUT, headers=headers)
             resp.raise_for_status()
             data = resp.json()
         except (requests.RequestException, ValueError) as exc:
@@ -54,8 +56,8 @@ class ListenBrainzClient:
 
     def top_recordings(self, artist_mbid, limit=5):
         """[{'mbid', 'title', 'artist', 'listens'}] most listened recordings by an artist."""
-        data = self.get_json(f'{settings.LB_API_URL}/1/popularity/top-recordings-for-artist',
-                             {'artist_mbid': artist_mbid})
+        # artist MBID is a path parameter; this endpoint requires LB_TOKEN (401 without one)
+        data = self.get_json(f'{settings.LB_API_URL}/1/popularity/top-recordings-for-artist/{artist_mbid}', {})
         rows = data if isinstance(data, list) else []
         out = [{'mbid': r['recording_mbid'], 'title': r.get('recording_name', ''),
                 'artist': r.get('artist_name', ''), 'listens': int(r.get('total_listen_count') or 0)}
