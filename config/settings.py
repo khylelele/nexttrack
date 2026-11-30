@@ -152,3 +152,15 @@ LB_USER_AGENT = os.environ.get('LB_USER_AGENT', 'NextTrackFYP/0.1 (university pr
 # now return 401 without one. Keep it in the environment, never in the repo.
 LB_TOKEN = os.environ.get('LB_TOKEN', '')
 LB_TIMEOUT = float(os.environ.get('LB_TIMEOUT', '10'))
+# Retries for dropped connections and 429/502/503: total attempts, backoff base (seconds,
+# doubled each retry), and a cap on any single wait, including a server's Retry-After.
+LB_RETRIES = int(os.environ.get('LB_RETRIES', '3'))
+LB_BACKOFF = float(os.environ.get('LB_BACKOFF', '0.5'))
+LB_RETRY_MAX_WAIT = float(os.environ.get('LB_RETRY_MAX_WAIT', '10'))
+
+# Similarity strategy size: similar artists per input track, top recordings per artist.
+# Upstream calls per input track are roughly 1 + (N_ARTISTS + 1), plus 2 metadata calls.
+NEXTTRACK_N_ARTISTS = int(os.environ.get('NEXTTRACK_N_ARTISTS', '5'))
+NEXTTRACK_N_RECORDINGS = int(os.environ.get('NEXTTRACK_N_RECORDINGS', '3'))
+# Era filter: by default a candidate with no known release year is skipped.
+NEXTTRACK_ERA_ALLOW_UNKNOWN = os.environ.get('NEXTTRACK_ERA_ALLOW_UNKNOWN', 'false').lower() in ('1', 'true', 'yes')

@@ -50,9 +50,10 @@ class SimilarityStrategy:
     W_SIMILARITY = 1.0   # w_s
     W_TAG = 1.0          # w_t
     W_REPEAT = 1.0       # w_r  (scaled by the diversity preference)
-    N_ARTISTS = 8        # similar artists examined per input track
-    N_RECORDINGS = 5     # top recordings taken per artist
+    ARTIST_TAG_FACTOR = 0.5  # an artist-level tag is weaker evidence than a recording-level one
     POOL = 40            # candidates whose metadata is fetched
+    # Similar artists per input track and top recordings per artist come from settings
+    # (NEXTTRACK_N_ARTISTS, NEXTTRACK_N_RECORDINGS) to keep upstream calls tunable.
 
     def __init__(self, client):
         self.client = client
@@ -62,6 +63,7 @@ class SimilarityStrategy:
         discovery = preferences.get('discovery', 0.5)
         diversity = preferences.get('diversity', 0.5)
         n = len(tracks)
+        n_artists, n_recordings = settings.NEXTTRACK_N_ARTISTS, settings.NEXTTRACK_N_RECORDINGS
         input_meta = self.client.recording_metadata(tracks)
         input_artists = {a for t in tracks for a in input_meta.get(t, {}).get('artist_mbids', [])}
 
@@ -73,11 +75,11 @@ class SimilarityStrategy:
                 continue
             # the seed artist itself counts as fully similar; the diversity penalty handles repeats
             related = [{'mbid': seed_artists[0], 'score': 1.0, 'name': input_meta[seed]['artist']}]
-            sims = self.client.similar_artists(seed_artists[0], limit=self.N_ARTISTS)
+            sims = self.client.similar_artists(seed_artists[0], limit=n_artists)
             top = max((s['score'] for s in sims), default=1.0) or 1.0
             related += [{**s, 'score': s['score'] / top} for s in sims]
             for art in related:
-                recs = self.client.top_recordings(art['mbid'], limit=self.N_RECORDINGS)
+                recs = self.client.top_recordings(art['mbid'], limit=n_recordings)
                 max_listens = max((r['listens'] for r in recs), default=1) or 1
                 for r in recs:
                     if r['mbid'] in blocked:
@@ -95,18 +97,29 @@ class SimilarityStrategy:
         meta = self.client.recording_metadata(pool)
         wanted = {t.lower() for t in preferences.get('tags', [])}
         era = preferences.get('era')
+        allow_unknown_year = settings.NEXTTRACK_ERA_ALLOW_UNKNOWN
+        empty = {'title': '', 'artist': '', 'artist_mbids': [], 'year': None,
+                 'recording_tags': [], 'artist_tags': []}
 
         ranked = []
         for mbid in pool:
-            m = meta.get(mbid) or {'title': '', 'artist': '', 'artist_mbids': [], 'year': None, 'tags': []}
-            if era and m['year'] is not None and not (era[0] <= m['year'] <= era[1]):
-                continue
+            m = {**empty, **(meta.get(mbid) or {})}
+            if era:
+                if m['year'] is None:
+                    if not allow_unknown_year:
+                        continue  # strict by default: an unknown year cannot be shown to be in the era
+                elif not (era[0] <= m['year'] <= era[1]):
+                    continue
             score = self.W_SIMILARITY * sim[mbid]
             reasons = [f'similar listeners also play {source[mbid]}']
-            hits = sorted(wanted & set(m['tags']))
-            if hits:
-                score += self.W_TAG * len(hits) / len(wanted)
-                reasons.append('tag: ' + ', '.join(hits))
+            rec_hits = sorted(wanted & set(m['recording_tags']))
+            art_hits = sorted((wanted & set(m['artist_tags'])) - set(rec_hits))
+            if rec_hits or art_hits:
+                score += self.W_TAG * (len(rec_hits) + self.ARTIST_TAG_FACTOR * len(art_hits)) / len(wanted)
+            if rec_hits:
+                reasons.append(f"tag: {', '.join(rec_hits)} (recording)")
+            if art_hits:
+                reasons.append(f"tag: {', '.join(art_hits)} (artist)")
             if set(m['artist_mbids']) & input_artists:
                 score -= self.W_REPEAT * diversity
                 reasons.append('same artist as an input track (penalised)')
