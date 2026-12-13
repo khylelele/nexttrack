@@ -162,5 +162,24 @@ LB_RETRY_MAX_WAIT = float(os.environ.get('LB_RETRY_MAX_WAIT', '10'))
 # Upstream calls per input track are roughly 1 + (N_ARTISTS + 1), plus 2 metadata calls.
 NEXTTRACK_N_ARTISTS = int(os.environ.get('NEXTTRACK_N_ARTISTS', '5'))
 NEXTTRACK_N_RECORDINGS = int(os.environ.get('NEXTTRACK_N_RECORDINGS', '3'))
+
+
+def _env_number(name, default):
+    """A float from the environment. Text that is not a number is kept as text, so the
+    recommender's system check can report it clearly instead of crashing on import."""
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    try:
+        return float(raw)
+    except ValueError:
+        return raw
+
+
+# Scoring weights for the similarity strategy: score(c) = w_s*S + w_t*T - w_r*R
+# (S similarity, T tag match, R same-artist penalty scaled by diversity). Non-negative numbers.
+NEXTTRACK_W_SIMILARITY = _env_number('NEXTTRACK_W_SIMILARITY', 1.0)
+NEXTTRACK_W_TAGS = _env_number('NEXTTRACK_W_TAGS', 1.0)
+NEXTTRACK_W_REPEAT = _env_number('NEXTTRACK_W_REPEAT', 1.0)
 # Era filter: by default a candidate with no known release year is skipped.
 NEXTTRACK_ERA_ALLOW_UNKNOWN = os.environ.get('NEXTTRACK_ERA_ALLOW_UNKNOWN', 'false').lower() in ('1', 'true', 'yes')

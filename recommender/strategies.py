@@ -14,9 +14,34 @@ SimilarityStrategy - main strategy: aggregate ListenBrainz similar artists acros
                      tracks (latest counts most), then filter and score by the user's
                      preferences. Weights start equal, as in the report (section 3.5).
 """
+import math
 import random
 
 from django.conf import settings
+from django.core.exceptions import ImproperlyConfigured
+
+# score(c) = w_s*S + w_t*T - w_r*R; each weight comes from a setting.
+WEIGHT_SETTINGS = ('NEXTTRACK_W_SIMILARITY', 'NEXTTRACK_W_TAGS', 'NEXTTRACK_W_REPEAT')
+
+
+def weight_errors():
+    """Messages for weight settings that are not non-negative finite numbers ([] when all valid)."""
+    errors = []
+    for name in WEIGHT_SETTINGS:
+        value = getattr(settings, name, 1.0)
+        ok = (isinstance(value, (int, float)) and not isinstance(value, bool)
+              and math.isfinite(value) and value >= 0)
+        if not ok:
+            errors.append(f'{name} must be a non-negative number, got {value!r}.')
+    return errors
+
+
+def scoring_weights():
+    """(w_s, w_t, w_r) from settings; ImproperlyConfigured if any is invalid."""
+    errors = weight_errors()
+    if errors:
+        raise ImproperlyConfigured(' '.join(errors))
+    return tuple(float(getattr(settings, name, 1.0)) for name in WEIGHT_SETTINGS)
 
 # Placeholder catalogue for the random baseline: (id, title, artist).
 CATALOGUE = [
@@ -172,14 +197,20 @@ class PopularityStrategy(ListenBrainzPoolStrategy):
 
 
 class SimilarityStrategy(ListenBrainzPoolStrategy):
-    """Artist-level co-listening similarity, then track-level scoring (report, section 3.5)."""
+    """Artist-level co-listening similarity, then track-level scoring (report, section 3.5).
+
+    score(c) = w_s*S + w_t*T - w_r*R, where
+      S = similarity (seed-artist similarity x popularity/discovery blend x recency weight),
+      T = share of wanted tags matched (recording tags count 1, artist-only tags 0.5),
+      R = the diversity preference if c shares an artist with an input track, else 0,
+    and the weights come from NEXTTRACK_W_SIMILARITY, NEXTTRACK_W_TAGS, NEXTTRACK_W_REPEAT.
+    Reasons are the terms that contribute, largest weighted contribution first.
+    """
     name = 'similarity'
-    W_SIMILARITY = 1.0   # w_s
-    W_TAG = 1.0          # w_t
-    W_REPEAT = 1.0       # w_r  (scaled by the diversity preference)
     ARTIST_TAG_FACTOR = 0.5  # an artist-level tag is weaker evidence than a recording-level one
 
     def rank(self, tracks, preferences, exclude):
+        w_s, w_t, w_r = scoring_weights()  # validated before any upstream call
         found = self.candidate_pool(tracks, preferences, exclude)
         if found is None:
             return []
@@ -191,20 +222,31 @@ class SimilarityStrategy(ListenBrainzPoolStrategy):
         ranked = []
         for mbid, m in pool:
             c = info['cands'][mbid]
-            sim_value, source_name = c['sim'], c['source']
-            score = self.W_SIMILARITY * sim_value
-            reasons = [f'similar listeners also play {source_name}']
             rec_hits = sorted(wanted & set(m['recording_tags']))
             art_hits = sorted((wanted & set(m['artist_tags'])) - set(rec_hits))
+            S = c['sim']
+            T = (len(rec_hits) + self.ARTIST_TAG_FACTOR * len(art_hits)) / len(wanted) if wanted else 0.0
+            R = diversity if set(m['artist_mbids']) & input_artists else 0.0
+            # same operation order as the original fixed-weight code, so default weights give
+            # bit-identical scores
+            score = w_s * S
             if rec_hits or art_hits:
-                score += self.W_TAG * (len(rec_hits) + self.ARTIST_TAG_FACTOR * len(art_hits)) / len(wanted)
+                score += w_t * T
+            if R:
+                score -= w_r * R
+            # (weighted contribution, reason) per term; the tag term is split by source
+            terms = [(w_s * S, f"similar listeners also play {c['source']}")]
             if rec_hits:
-                reasons.append(f"tag: {', '.join(rec_hits)} (recording)")
+                terms.append((w_t * len(rec_hits) / len(wanted), f"tag: {', '.join(rec_hits)} (recording)"))
             if art_hits:
-                reasons.append(f"tag: {', '.join(art_hits)} (artist)")
-            if set(m['artist_mbids']) & input_artists:
-                score -= self.W_REPEAT * diversity
-                reasons.append('same artist as an input track (penalised)')
+                terms.append((w_t * self.ARTIST_TAG_FACTOR * len(art_hits) / len(wanted),
+                              f"tag: {', '.join(art_hits)} (artist)"))
+            if R:
+                terms.append((-w_r * R, 'same artist as an input track (penalised)'))
+            terms.sort(key=lambda t: abs(t[0]), reverse=True)  # stable for equal sizes
+            reasons = [reason for value, reason in terms if value != 0]
+            if not reasons:
+                reasons = ['no weighted term contributed (all applicable weights are 0)']
             ranked.append((score, mbid, m, reasons))
         ranked.sort(key=lambda r: r[0], reverse=True)
         return [{'id': mbid, 'title': m['title'], 'artist': m['artist'],

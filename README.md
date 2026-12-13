@@ -68,9 +68,18 @@ Tuning (environment variables, defaults in `config/settings.py`):
 | `NEXTTRACK_N_ARTISTS` | 5 | similar artists examined per input track |
 | `NEXTTRACK_N_RECORDINGS` | 3 | candidates kept per artist (the full list is still fetched, so this does not reduce calls) |
 | `NEXTTRACK_ERA_ALLOW_UNKNOWN` | false | keep candidates with no release year when an era is set |
+| `NEXTTRACK_W_SIMILARITY` | 1.0 | w_s, weight of the similarity term S |
+| `NEXTTRACK_W_TAGS` | 1.0 | w_t, weight of the tag-match term T |
+| `NEXTTRACK_W_REPEAT` | 1.0 | w_r, weight of the same-artist penalty R (scaled by the diversity preference) |
 | `LB_RETRIES` | 3 | attempts per ListenBrainz call (dropped connections, 429/502/503) |
 | `LB_BACKOFF` | 0.5 | first retry wait in seconds, doubled each retry; `Retry-After` wins if sent |
 | `LB_RETRY_MAX_WAIT` | 10 | cap on any single wait, in seconds |
+
+The similarity strategy scores each candidate as `score(c) = w_s*S + w_t*T - w_r*R`. The
+weights must be numbers >= 0; `python manage.py check` (and `runserver`) reports invalid values
+as `recommender.E001`. The defaults (all 1.0) give the same rankings and scores as the earlier
+fixed weights. Reasons list the terms that contribute, largest weighted contribution first; a
+term that contributes 0 (weight 0, or diversity 0 for the penalty) gives no reason.
 
 Tag reasons say where the match came from: `tag: synth-pop (recording)` counts fully,
 `tag: synth-pop (artist)` (the artist is tagged, not necessarily the song) counts half.
