@@ -137,3 +137,29 @@ class RegistrationTests(SimpleTestCase):
         self.assertEqual(r.status_code, 200)
         self.assertEqual(r.json()['track']['id'], 's1')
         self.assertEqual(set(r.json()), {'track', 'score', 'reasons', 'alternatives'})
+
+
+class StrategyNameValidationTests(SimpleTestCase):
+    def test_unknown_name_raises_instead_of_falling_back(self):
+        from django.core.exceptions import ImproperlyConfigured
+        for bad in ('similarty', 'Popularity', 'popular', 'none'):
+            with self.subTest(name=bad):
+                with self.assertRaisesMessage(ImproperlyConfigured, 'random, similarity, popularity'):
+                    get_strategy(bad)
+
+    def test_unknown_setting_raises_and_is_reported_by_the_check(self):
+        from django.core.exceptions import ImproperlyConfigured
+
+        from .checks import check_strategy_name
+        with self.settings(NEXTTRACK_STRATEGY='similarty'):
+            with self.assertRaises(ImproperlyConfigured):
+                get_strategy()
+            errors = check_strategy_name()
+        self.assertEqual([e.id for e in errors], ['recommender.E002'])
+        self.assertIn("'similarty'", errors[0].msg)
+
+    def test_known_names_pass_the_check(self):
+        from .checks import check_strategy_name
+        for name in ('random', 'similarity', 'popularity'):
+            with self.subTest(name=name), self.settings(NEXTTRACK_STRATEGY=name):
+                self.assertEqual(check_strategy_name(), [])

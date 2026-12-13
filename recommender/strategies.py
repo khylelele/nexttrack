@@ -255,6 +255,15 @@ class SimilarityStrategy(ListenBrainzPoolStrategy):
 
 # Strategies that need the ListenBrainz client, by NEXTTRACK_STRATEGY name.
 LB_STRATEGIES = {'similarity': SimilarityStrategy, 'popularity': PopularityStrategy}
+STRATEGY_NAMES = ('random', *LB_STRATEGIES)
+
+
+def strategy_error(name):
+    """A message if `name` is not a known strategy, else None."""
+    if name in STRATEGY_NAMES:
+        return None
+    return f'Unknown strategy {name!r}; choose one of: {", ".join(STRATEGY_NAMES)}.'
+
 
 _client = None
 
@@ -262,11 +271,14 @@ _client = None
 def get_strategy(name=None):
     """Pick the strategy by name (default: settings.NEXTTRACK_STRATEGY).
 
-    The ListenBrainz client is shared so its cache is reused. Unknown names fall back to the
-    offline random baseline, as before.
+    The ListenBrainz client is shared so its cache is reused. An unknown name raises
+    ImproperlyConfigured instead of silently falling back to the random baseline.
     """
     global _client
     name = name or settings.NEXTTRACK_STRATEGY
+    error = strategy_error(name)
+    if error:
+        raise ImproperlyConfigured(error)
     if name in LB_STRATEGIES:
         from .lb_client import ListenBrainzClient
         if _client is None:

@@ -29,7 +29,8 @@ Response: `{"track": {"id","title","artist"}, "score", "reasons": [], "alternati
 
 ## Strategies
 
-Chosen with `NEXTTRACK_STRATEGY`. All three return the same response shape.
+Chosen with `NEXTTRACK_STRATEGY`. All three return the same response shape. Any other value
+is an error: `python manage.py check` (and `runserver`) reports it as `recommender.E002`.
 
 | Name | What it does | Data |
 |---|---|---|
