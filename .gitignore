@@ -5,3 +5,8 @@ db.sqlite3
 .env
 .env.*
 .DS_Store
+
+# Local datasets (e.g. MLHD+ files; non-commercial licence, never redistributed) and caches
+data/
+*.zst
+*.sqlite3

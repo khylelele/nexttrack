@@ -8,6 +8,7 @@ from django.test import SimpleTestCase
 
 from recommender.lb_client import UpstreamError
 from recommender.strategies import PopularityStrategy
+from recommender.tests_cache import FakeLBSession, NoNetwork
 from recommender.tests_similarity import FakeClient, m, rec
 
 from . import metrics
@@ -175,20 +176,36 @@ class CliTests(SimpleTestCase):
         self.addCleanup(os.remove, path)
         return path
 
-    def test_cli_with_the_popularity_strategy_and_a_mocked_client(self):
-        # two sessions of seven tracks; each ends on a track the fake ListenBrainz ranks first
+    CLI_WORLD = {
+        'meta': {'seed': ('Seed', 'S', 's', 1990, [], []), 'a1': ('A1', 'A', 'a', 1990, [], []),
+                 'a2': ('A2', 'A', 'a', 1990, [], [])},
+        'similar': {'s': [('a', 'A', 1)]},
+        'top': {'a': [('a1', 100), ('a2', 50)]},
+    }
+
+    def two_session_csv(self):
+        # two sessions of seven tracks; the first ends on the track the fake ListenBrainz ranks first
         rows = listens('u1', 0, ['p1', 'p2', 'p3', 'p4', 'p5', 'seed', 'a1'])
         rows += listens('u1', 10 * 3600, ['q1', 'q2', 'q3', 'q4', 'q5', 'seed', 'zz'])
-        path = self.write_csv(rows)
-        client = FakeClient(
-            meta={'seed': m('Seed', 'S', 's'), 'a1': m('A1', 'A', 'a'), 'a2': m('A2', 'A', 'a')},
-            similar={'s': [{'mbid': 'a', 'name': 'A', 'score': 1}]},
-            top={'a': [rec('a1', 100), rec('a2', 50)]})
+        return self.write_csv(rows)
+
+    def run_cli(self, argv, session):
         out = io.StringIO()
-        with patch('recommender.strategies._client', client), patch('sys.stderr', io.StringIO()) as err:
-            res = main([path, '--strategy', 'popularity'], out=out)
-        text = out.getvalue()
-        self.assertIn('fetches candidate data from ListenBrainz', err.getvalue())
+        with patch('sys.stderr', io.StringIO()) as err:
+            res = main(argv, out=out, session=session)
+        return res, out.getvalue(), err.getvalue()
+
+    def temp_cache(self):
+        folder = tempfile.mkdtemp()
+        path = os.path.join(folder, 'lb_cache.sqlite3')
+        self.addCleanup(lambda: (os.path.exists(path) and os.remove(path), os.rmdir(folder)))
+        return path
+
+    def test_cli_with_the_popularity_strategy_and_a_fake_listenbrainz(self):
+        path, cache = self.two_session_csv(), self.temp_cache()
+        res, text, err = self.run_cli([path, '--strategy', 'popularity', '--cache', cache, '--throttle', '0'],
+                                      FakeLBSession(self.CLI_WORLD))
+        self.assertIn('popularity uses ListenBrainz data (online', err)
         self.assertEqual(res['cases'], 2)
         self.assertEqual(res['hit_rate'], 0.5)  # a1 hit at rank 1, zz missed
         self.assertIn('log: 14 listens, 1 users, 13 distinct tracks', text)  # 'seed' is in both sessions
@@ -197,6 +214,27 @@ class CliTests(SimpleTestCase):
         self.assertIn('MRR@10: 0.500', text)
         # both cases rank a1, a2; only a1 occurs in the log
         self.assertIn('coverage@10: 0.077 (1 of 13 distinct tracks in the log)', text)
+        self.assertGreater(res['upstream']['live'], 0)
+
+    def test_cli_offline_replay_matches_the_online_run_without_network(self):
+        path, cache = self.two_session_csv(), self.temp_cache()
+        online, _, _ = self.run_cli([path, '--strategy', 'similarity', '--cache', cache, '--throttle', '0'],
+                                    FakeLBSession(self.CLI_WORLD))
+        offline, text, err = self.run_cli([path, '--strategy', 'similarity', '--cache', cache, '--offline'],
+                                          NoNetwork())
+        self.assertIn('offline, cache only', err)
+        for key in ('cases', 'hit_rate', 'mrr', 'coverage', 'no_recommendation', 'errors'):
+            self.assertEqual(online[key], offline[key], key)
+        self.assertEqual(offline['upstream'].get('live', 0), 0)
+        self.assertGreater(offline['upstream']['disk_hits'], 0)
+        self.assertIn('0 live calls', text)
+
+    def test_cli_offline_with_an_empty_cache_counts_errors_and_sends_nothing(self):
+        path, cache = self.two_session_csv(), self.temp_cache()
+        res, text, _ = self.run_cli([path, '--strategy', 'popularity', '--cache', cache, '--offline'], NoNetwork())
+        self.assertEqual(res['errors'], 2)
+        self.assertEqual(res['hit_rate'], 0.0)
+        self.assertIn('upstream errors: 2', text)
 
     def test_cli_random_strategy_runs_offline(self):
         path = self.write_csv(listens('u', 0, ['a', 'b', 'c', 'd', 'e', 'f', 'g']))

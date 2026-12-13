@@ -157,6 +157,12 @@ LB_TIMEOUT = float(os.environ.get('LB_TIMEOUT', '10'))
 LB_RETRIES = int(os.environ.get('LB_RETRIES', '3'))
 LB_BACKOFF = float(os.environ.get('LB_BACKOFF', '0.5'))
 LB_RETRY_MAX_WAIT = float(os.environ.get('LB_RETRY_MAX_WAIT', '10'))
+# Optional disk cache of ListenBrainz responses (SQLite file; '' = memory cache only). With
+# LB_OFFLINE=true only cached responses are used and nothing is sent upstream. LB_MIN_INTERVAL
+# spaces live requests (seconds) to stay under rate limits.
+LB_CACHE_FILE = os.environ.get('LB_CACHE_FILE', '')
+LB_OFFLINE = os.environ.get('LB_OFFLINE', 'false').lower() in ('1', 'true', 'yes')
+LB_MIN_INTERVAL = float(os.environ.get('LB_MIN_INTERVAL', '0'))
 
 # Similarity strategy size: similar artists per input track, top recordings per artist.
 # Upstream calls per input track are roughly 1 + (N_ARTISTS + 1), plus 2 metadata calls.

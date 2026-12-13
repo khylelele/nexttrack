@@ -1,13 +1,20 @@
 """Small ListenBrainz client: similar artists (Labs API), top recordings, recording metadata.
 
-Only track and artist metadata is cached, in memory, for a limited time. Nothing about
-users is stored. The HTTP session is injectable so tests never touch the network.
+Only track and artist metadata is cached: in memory for a limited time and, optionally, in a
+SQLite file (LB_CACHE_FILE) so evaluations can be replayed offline (LB_OFFLINE). Nothing about
+users is stored, and request headers (including the token) never go into the cache. The HTTP
+session is injectable so tests never touch the network.
 
 Response shapes follow the ListenBrainz docs. Check them on a real call with:
     python manage.py probe_listenbrainz <recording-mbid>
 and adjust the parsing below if a field name differs.
 """
+import json
+import os
+import sqlite3
+import threading
 import time
+from collections import Counter
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 
@@ -38,28 +45,109 @@ def retry_after_seconds(value):
     return max(0.0, (when - datetime.now(timezone.utc)).total_seconds())
 
 
+class DiskCache:
+    """ListenBrainz responses in a SQLite file, keyed by method, URL, params and body.
+
+    Entries do not expire: the file is a fixed snapshot, so an offline evaluation can be
+    repeated with exactly the same data. Delete the file to refresh it.
+    """
+
+    def __init__(self, path):
+        self.path = path
+        folder = os.path.dirname(os.path.abspath(path))
+        os.makedirs(folder, exist_ok=True)
+        self._lock = threading.Lock()
+        self._conn = sqlite3.connect(path, check_same_thread=False)
+        with self._lock, self._conn:
+            self._conn.execute('CREATE TABLE IF NOT EXISTS responses '
+                               '(key TEXT PRIMARY KEY, data TEXT NOT NULL, stored_at REAL NOT NULL)')
+
+    def get(self, key):
+        """(True, data) if stored, else (False, None)."""
+        with self._lock:
+            row = self._conn.execute('SELECT data FROM responses WHERE key = ?', (key,)).fetchone()
+        return (True, json.loads(row[0])) if row else (False, None)
+
+    def put(self, key, data):
+        with self._lock, self._conn:
+            self._conn.execute('INSERT OR REPLACE INTO responses VALUES (?, ?, ?)',
+                               (key, json.dumps(data), time.time()))
+
+    def __len__(self):
+        with self._lock:
+            return self._conn.execute('SELECT COUNT(*) FROM responses').fetchone()[0]
+
+    def close(self):
+        self._conn.close()
+
+
+def cache_key(method, url, params, body):
+    """Stable text key for a request. Headers are deliberately not part of it."""
+    return json.dumps([method, url, sorted((params or {}).items()), body], sort_keys=True)
+
+
 class ListenBrainzClient:
-    def __init__(self, session=None, ttl=3600, sleep=time.sleep):
+    """ListenBrainz access with retries, an in-memory cache and an optional disk cache.
+
+    cache_path   SQLite file for responses (default settings.LB_CACHE_FILE; '' = none).
+    offline      answer only from the caches; a miss raises UpstreamError and nothing is sent
+                 (default settings.LB_OFFLINE).
+    min_interval minimum seconds between live requests, to stay under rate limits
+                 (default settings.LB_MIN_INTERVAL).
+    stats        Counter of 'live', 'memory_hits', 'disk_hits' and 'offline_misses'.
+    """
+
+    def __init__(self, session=None, ttl=3600, sleep=time.sleep, cache_path=None, offline=None,
+                 min_interval=None, clock=time.monotonic):
         self.session = session or requests.Session()
         self.ttl = ttl
         self._sleep = sleep  # injectable so tests do not actually wait
+        self._clock = clock
         self._cache = {}  # key -> (stored_at, data)
+        path = settings.LB_CACHE_FILE if cache_path is None else cache_path
+        self.disk = DiskCache(path) if path else None
+        self.offline = settings.LB_OFFLINE if offline is None else offline
+        if self.offline and self.disk is None:
+            raise ValueError('offline mode needs a cache file (LB_CACHE_FILE or cache_path)')
+        self.min_interval = settings.LB_MIN_INTERVAL if min_interval is None else min_interval
+        self._last_live = None
+        self.stats = Counter()
 
     def _wait(self, attempt, retry_after=None):
         """Exponential backoff (base, 2*base, 4*base...), or Retry-After when given; capped."""
         delay = retry_after if retry_after is not None else settings.LB_BACKOFF * 2 ** (attempt - 1)
         self._sleep(min(delay, settings.LB_RETRY_MAX_WAIT))
 
+    def _throttle(self):
+        """Wait so that live requests are at least min_interval seconds apart."""
+        if self.min_interval and self._last_live is not None:
+            gap = self.min_interval - (self._clock() - self._last_live)
+            if gap > 0:
+                self._sleep(gap)
+        self._last_live = self._clock()
+
     def _request(self, method, url, params=None, body=None):
-        key = (method, url, tuple(sorted((params or {}).items())), repr(body))
+        key = cache_key(method, url, params, body)
         hit = self._cache.get(key)
         if hit and time.time() - hit[0] < self.ttl:
+            self.stats['memory_hits'] += 1
             return hit[1]
+        if self.disk is not None:
+            found, data = self.disk.get(key)
+            if found:
+                self.stats['disk_hits'] += 1
+                self._cache[key] = (time.time(), data)
+                return data
+        if self.offline:
+            self.stats['offline_misses'] += 1
+            raise UpstreamError(f'offline: not in the ListenBrainz cache: {method} {url}')
         headers = {'User-Agent': settings.LB_USER_AGENT}
         if settings.LB_TOKEN:
             headers['Authorization'] = f'Token {settings.LB_TOKEN}'
         attempts = max(1, settings.LB_RETRIES)
         for attempt in range(1, attempts + 1):
+            self._throttle()
+            self.stats['live'] += 1
             try:
                 resp = self.session.request(method, url, params=params, json=body,
                                             timeout=settings.LB_TIMEOUT, headers=headers)
@@ -79,6 +167,8 @@ class ListenBrainzClient:
             except (requests.RequestException, ValueError) as exc:
                 raise UpstreamError(f'ListenBrainz request failed: {exc}') from exc
             self._cache[key] = (time.time(), data)
+            if self.disk is not None:
+                self.disk.put(key, data)
             return data
 
     def get_json(self, url, params):

@@ -67,7 +67,7 @@ preferences (tags, era, discovery, diversity).
    curl -X POST localhost:8000/api/v1/next-track -H 'Content-Type: application/json' \
      -d '{"tracks":["<recording-mbid>"],"preferences":{"tags":["rock"],"diversity":0.7}}'
    ```
-Tests use fake responses and need no network: `python manage.py test` (96 tests).
+Tests use fake responses and need no network: `python manage.py test` (114 tests).
 
 Tuning (environment variables, defaults in `config/settings.py`):
 
@@ -82,6 +82,9 @@ Tuning (environment variables, defaults in `config/settings.py`):
 | `LB_RETRIES` | 3 | attempts per ListenBrainz call (dropped connections, 429/502/503) |
 | `LB_BACKOFF` | 0.5 | first retry wait in seconds, doubled each retry; `Retry-After` wins if sent |
 | `LB_RETRY_MAX_WAIT` | 10 | cap on any single wait, in seconds |
+| `LB_CACHE_FILE` | (empty) | SQLite file that keeps every ListenBrainz response (no expiry; headers and the token are never stored); empty = memory cache only |
+| `LB_OFFLINE` | false | answer only from `LB_CACHE_FILE`; a miss is an upstream error (502) and nothing is sent |
+| `LB_MIN_INTERVAL` | 0 | minimum seconds between live ListenBrainz calls |
 
 The similarity strategy scores each candidate as `score(c) = w_s*S + w_t*T - w_r*R`. The
 weights must be numbers >= 0; `python manage.py check` (and `runserver`) reports invalid values
@@ -108,9 +111,19 @@ python -m evaluation log.csv --strategy popularity   # or random, similarity
   distinct earlier tracks, not counting the target (`--context`).
 - **Output:** hit rate@10, MRR@10 and coverage@10 (share of the log's distinct tracks that appear
   in any top-10 list). `--k` changes the cut-off; `--max-sessions` limits the run.
-- `random` runs offline. `popularity` and `similarity` use the real recommender code, so they
-  fetch candidate data from ListenBrainz: about 37 calls per case on a cold cache with the
-  defaults. Keep runs small with `--max-sessions`.
+- `random` runs offline. `popularity` and `similarity` use the real recommender code on
+  ListenBrainz data: about 37 calls per case on a cold cache with the defaults.
+- **Cache and offline replay:** every ListenBrainz response is saved in `data/lb_cache.sqlite3`
+  (`--cache`), and live calls are spaced by `--throttle` seconds (default 1.0). Run once online
+  to fill the cache, then repeat with `--offline`: no network, the same data, and any cache miss
+  is counted as an upstream error. Both strategies share the cache, so filling it with one
+  usually covers the other.
+
+```bash
+python -m evaluation data/sample.csv --strategy similarity --max-sessions 50   # online, fills the cache
+python -m evaluation data/sample.csv --strategy similarity --offline           # replay, no network
+python -m evaluation data/sample.csv --strategy popularity --offline
+```
 
 The evaluation code is unit-tested on small synthetic sessions only. It has not yet been run on
 a real listening dataset, so there are no results to report yet.
