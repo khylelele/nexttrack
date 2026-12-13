@@ -27,8 +27,15 @@ python manage.py runserver
 
 Response: `{"track": {"id","title","artist"}, "score", "reasons": [], "alternatives": []}`
 
-The prototype picks at random from a small placeholder catalogue (also the evaluation
-baseline). The real scoring strategy will use MusicBrainz / ListenBrainz data.
+## Strategies
+
+Chosen with `NEXTTRACK_STRATEGY`. All three return the same response shape.
+
+| Name | What it does | Data |
+|---|---|---|
+| `random` (default) | random pick from a small placeholder catalogue; prototype and baseline | offline |
+| `popularity` | baseline: the similarity strategy's candidate pool and filters, ranked only by p(c) = listen count / that artist's highest retrieved count | ListenBrainz |
+| `similarity` | main strategy: similar artists by co-listening, scored by `w_s*S + w_t*T - w_r*R` | ListenBrainz |
 
 ## Progress
 
@@ -59,7 +66,7 @@ preferences (tags, era, discovery, diversity).
    curl -X POST localhost:8000/api/v1/next-track -H 'Content-Type: application/json' \
      -d '{"tracks":["<recording-mbid>"],"preferences":{"tags":["rock"],"diversity":0.7}}'
    ```
-Tests use fake responses and need no network: `python manage.py test` (41 tests).
+Tests use fake responses and need no network: `python manage.py test` (96 tests).
 
 Tuning (environment variables, defaults in `config/settings.py`):
 
@@ -83,6 +90,29 @@ term that contributes 0 (weight 0, or diversity 0 for the penalty) gives no reas
 
 Tag reasons say where the match came from: `tag: synth-pop (recording)` counts fully,
 `tag: synth-pop (artist)` (the artist is tagged, not necessarily the song) counts half.
+
+## Offline evaluation
+
+`evaluation/` scores a strategy on a listening log. Nothing is downloaded: you supply the CSV.
+
+```bash
+python -m evaluation log.csv --strategy popularity   # or random, similarity
+```
+
+- **Input:** a CSV with a header containing `user`, `timestamp` (Unix seconds or ISO 8601) and
+  `recording_mbid`.
+- **Sessions:** each user's listens are split at gaps over 30 minutes; sessions with fewer than
+  6 distinct recordings are dropped (`--gap-minutes`, `--min-tracks`).
+- **Cases:** one per session. The target is the last track; the input is the up to 5 most recent
+  distinct earlier tracks, not counting the target (`--context`).
+- **Output:** hit rate@10, MRR@10 and coverage@10 (share of the log's distinct tracks that appear
+  in any top-10 list). `--k` changes the cut-off; `--max-sessions` limits the run.
+- `random` runs offline. `popularity` and `similarity` use the real recommender code, so they
+  fetch candidate data from ListenBrainz: about 37 calls per case on a cold cache with the
+  defaults. Keep runs small with `--max-sessions`.
+
+The evaluation code is unit-tested on small synthetic sessions only. It has not yet been run on
+a real listening dataset, so there are no results to report yet.
 
 ## Known limits
 
