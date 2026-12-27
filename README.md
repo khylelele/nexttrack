@@ -128,6 +128,30 @@ python -m evaluation data/sample.csv --strategy popularity --offline
 The evaluation code is unit-tested on small synthetic sessions only. It has not yet been run on
 a real listening dataset, so there are no results to report yet.
 
+## Testing
+
+`python manage.py test` runs 114 tests in about 0.1 s. All are offline: ListenBrainz is replaced
+by fake responses, so the results do not depend on the network or on live data.
+
+| Test file | Tests | What it checks |
+|---|---|---|
+| `recommender/tests.py` | 5 | API format, input and excluded tracks never returned, bad requests rejected, 404 when there are no candidates |
+| `recommender/tests_similarity.py` | 36 | scoring terms (similarity, tags, era, discovery, diversity), tag source reasons, client calls, retries and backoff, 502 when every attempt fails |
+| `recommender/tests_popularity.py` | 19 | popularity ranking, exclusions, era filter, same response shape for every strategy, strategy selection and unknown names |
+| `recommender/tests_weights.py` | 16 | default weights reproduce the earlier results, each weight changes the ranking, score equals the weighted sum, reasons follow the terms, invalid weights rejected |
+| `recommender/tests_cache.py` | 13 | disk cache record and offline replay, token never stored, call throttling |
+| `evaluation/tests.py` | 25 | timestamps, session splitting at 30 minutes, at least 6 distinct tracks, hit rate, MRR, coverage, command line |
+
+Test criteria: the scoring must equal the equations in the report (checked on exact values), the
+defaults must not change any result, every strategy must return the same response shape, and an
+upstream failure must give a clear error and never a wrong answer.
+
+Coverage (`coverage run manage.py test`): 95% of the application statements (598, 32 not run);
+98% leaving out `probe_listenbrainz`, a manual command for checking live responses.
+
+Not covered by these tests: how ListenBrainz behaves live, and how good the recommendations are.
+Quality is measured by the offline evaluation and the user study, not by unit tests.
+
 ## Known limits
 
 - **Cold-cache latency.** The first request for new input tracks makes sequential ListenBrainz
