@@ -67,7 +67,7 @@ preferences (tags, era, discovery, diversity).
    curl -X POST localhost:8000/api/v1/next-track -H 'Content-Type: application/json' \
      -d '{"tracks":["<recording-mbid>"],"preferences":{"tags":["rock"],"diversity":0.7}}'
    ```
-Tests use fake responses and need no network: `python manage.py test` (114 tests).
+Tests use fake responses and need no network: `python manage.py test` (147 tests).
 
 Tuning (environment variables, defaults in `config/settings.py`):
 
@@ -125,12 +125,41 @@ python -m evaluation data/sample.csv --strategy similarity --offline           #
 python -m evaluation data/sample.csv --strategy popularity --offline
 ```
 
-The evaluation code is unit-tested on small synthetic sessions only. It has not yet been run on
-a real listening dataset, so there are no results to report yet.
+### Artist level (MLHD+)
+
+MLHD+ has artist MBIDs but **no recording MBIDs** (checked on 150 users and 1,404,269 listens: the
+recording column was empty on every line; artist MBIDs were on 70.5% of lines). So the offline test
+on MLHD+ runs at artist level:
+
+- `--level artist` reads an `artist_mbid` column. Cases are artist sequences: the target is the last
+  artist of a session, the inputs are the up to 5 most recent different artists before it.
+- The strategies rank from artist seeds. A **hit** means the true next artist is among the first k
+  *different* artists of the recommended recordings. Hit rate, MRR and coverage are computed on
+  artists. `random` picks random artists from the log, never an input artist.
+- Convert MLHD+ files to the CSV (needs the `zstd` tool; users are sampled at random with a seed;
+  listens without an artist MBID are left out):
+
+```bash
+python -m evaluation.mlhd path/to/mlhdplus-partial-0 data/mlhd_sample.csv --users 100 --seed 1
+python -m evaluation data/mlhd_sample.csv --level artist --strategy random --seed 1 --offset 0 --max-sessions 200      # tuning
+python -m evaluation data/mlhd_sample.csv --level artist --strategy random --seed 1 --offset 200 --max-sessions 500    # test
+```
+
+`--seed` shuffles the sessions with that seed and `--offset`/`--max-sessions` cut the tuning and test
+sets (200 then 500). Use the same seed and the same CSV for every strategy.
+
+MLHD+ has a non-commercial licence: `data/` is ignored by git, so the files and the CSV are never
+committed. Do not redistribute them.
+
+**Status.** The code is unit-tested on small synthetic sessions. The whole pipeline has been run on a
+real MLHD+ sample (100 users, 847,065 listens, 26,665 artists) with the `random` baseline only: hit
+rate@10 0.000 on both 200 tuning and 500 test sessions, as expected for random picks among that many
+artists. `popularity` and `similarity` have not been run on it yet: they need live ListenBrainz data
+(`LB_TOKEN`), about `n x (N_ARTISTS + 2) + 1` calls per case on a cold cache (36 with 5 inputs).
 
 ## Testing
 
-`python manage.py test` runs 114 tests in about 0.1 s. All are offline: ListenBrainz is replaced
+`python manage.py test` runs 147 tests in about 0.1 s. All are offline: ListenBrainz is replaced
 by fake responses, so the results do not depend on the network or on live data.
 
 | Test file | Tests | What it checks |
@@ -141,12 +170,15 @@ by fake responses, so the results do not depend on the network or on live data.
 | `recommender/tests_weights.py` | 16 | default weights reproduce the earlier results, each weight changes the ranking, score equals the weighted sum, reasons follow the terms, invalid weights rejected |
 | `recommender/tests_cache.py` | 13 | disk cache record and offline replay, token never stored, call throttling |
 | `evaluation/tests.py` | 25 | timestamps, session splitting at 30 minutes, at least 6 distinct tracks, hit rate, MRR, coverage, command line |
+| `recommender/tests_artist_seeds.py` | 7 | ranking from artist seeds gives the same result as the same artist's recording, artist MBIDs in the rows |
+| `evaluation/tests_artist.py` | 18 | artist-level hit rate, MRR and coverage, artist random baseline, `--level`, `--seed`, `--offset` |
+| `evaluation/tests_mlhd.py` | 8 | MLHD+ line parsing, seeded user sampling, CSV output, reading `.zst` files |
 
 Test criteria: the scoring must equal the equations in the report (checked on exact values), the
 defaults must not change any result, every strategy must return the same response shape, and an
 upstream failure must give a clear error and never a wrong answer.
 
-Coverage (`coverage run manage.py test`): 95% of the application statements (598, 32 not run);
+Coverage (`coverage run manage.py test`): 95% of the application statements (711, 37 not run);
 98% leaving out `probe_listenbrainz`, a manual command for checking live responses.
 
 Not covered by these tests: how ListenBrainz behaves live, and how good the recommendations are.
