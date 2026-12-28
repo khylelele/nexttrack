@@ -28,22 +28,26 @@ def parse_timestamp(value):
     return dt.timestamp()
 
 
-def read_log(fileobj):
-    """[(user, epoch_seconds, recording_mbid)] from a CSV with a header row naming the columns
-    user, timestamp, recording_mbid (any order; extra columns ignored). Blank rows are skipped."""
+def read_log(fileobj, id_column='recording_mbid'):
+    """[(user, epoch_seconds, id)] from a CSV with a header row naming the columns user,
+    timestamp and `id_column` (any order; extra columns ignored). Blank rows are skipped.
+
+    id_column is 'recording_mbid' for a recording-level log and 'artist_mbid' for an
+    artist-level log (MLHD+ has artist MBIDs but no recording MBIDs)."""
+    columns = ('user', 'timestamp', id_column)
     reader = csv.DictReader(fileobj)
-    missing = [c for c in COLUMNS if c not in (reader.fieldnames or [])]
+    missing = [c for c in columns if c not in (reader.fieldnames or [])]
     if missing:
-        raise ValueError(f'CSV header must contain {", ".join(COLUMNS)}; missing: {", ".join(missing)}')
+        raise ValueError(f'CSV header must contain {", ".join(columns)}; missing: {", ".join(missing)}')
     events = []
     for line_no, row in enumerate(reader, start=2):
-        if not any((row.get(c) or '').strip() for c in COLUMNS):
+        if not any((row.get(c) or '').strip() for c in columns):
             continue
         try:
             ts = parse_timestamp(row['timestamp'])
         except ValueError as exc:
             raise ValueError(f'line {line_no}: bad timestamp {row["timestamp"]!r}') from exc
-        events.append((row['user'].strip(), ts, row['recording_mbid'].strip()))
+        events.append((row['user'].strip(), ts, row[id_column].strip()))
     return events
 
 
