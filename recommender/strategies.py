@@ -1,8 +1,10 @@
 """Recommendation strategies.
 
 Each strategy exposes:
-  rank(tracks, preferences, exclude) -> list of rows, best first, where a row is
-      {'id', 'title', 'artist', 'score', 'reasons'}; [] when no candidate remains.
+  rank(tracks, preferences, exclude, artist_seeds=None) -> list of rows, best first, where a row is
+      {'id', 'title', 'artist', 'artist_mbids', 'score', 'reasons'}; [] when no candidate remains.
+      artist_seeds (artist MBIDs) replaces `tracks` as the input: used by the artist-level
+      offline evaluation.
   next_track(tracks, preferences, exclude) -> the API result dict (best row plus up to two
       alternative IDs), or None when no candidate remains.
 
@@ -71,11 +73,11 @@ class RandomStrategy:
     def __init__(self, rng=None):
         self.rng = rng or random.Random()
 
-    def rank(self, tracks, preferences, exclude):
+    def rank(self, tracks, preferences, exclude, artist_seeds=None):
         blocked = set(tracks) | set(exclude)
         candidates = [c for c in CATALOGUE if c[0] not in blocked]
         picks = self.rng.sample(candidates, k=len(candidates))
-        return [{'id': c[0], 'title': c[1], 'artist': c[2], 'score': None,
+        return [{'id': c[0], 'title': c[1], 'artist': c[2], 'artist_mbids': [], 'score': None,
                  'reasons': ['random baseline (prototype)']} for c in picks]
 
     def next_track(self, tracks, preferences, exclude):
@@ -101,29 +103,43 @@ class ListenBrainzPoolStrategy:
     def __init__(self, client):
         self.client = client
 
-    def candidate_pool(self, tracks, preferences, exclude):
+    def candidate_pool(self, tracks, preferences, exclude, artist_seeds=None):
         """Return (pool, info) or None when nothing can be retrieved.
+
+        The seeds are normally the artists of the input `tracks`. With `artist_seeds` (a list of
+        artist MBIDs, oldest first) they are those artists directly and `tracks` is ignored; this
+        is used by the artist-level offline evaluation, whose listening data has no recording IDs.
 
         pool: [(mbid, metadata)] in similarity order, already era-filtered.
         info: {'cands': {mbid: {'sim', 'source', 'popularity', 'listens', 'pop_artist'}},
                'input_artists': set of artist MBIDs of the input tracks}
         """
-        blocked = set(tracks) | set(exclude)
         discovery = preferences.get('discovery', 0.5)
-        n = len(tracks)
         n_artists, n_recordings = settings.NEXTTRACK_N_ARTISTS, settings.NEXTTRACK_N_RECORDINGS
-        input_meta = self.client.recording_metadata(tracks)
-        input_artists = {a for t in tracks for a in input_meta.get(t, {}).get('artist_mbids', [])}
+        # seeds: (recency weight, artist MBID, artist name, fallback label), oldest first
+        seeds = []
+        if artist_seeds is None:
+            blocked = set(tracks) | set(exclude)
+            n = len(tracks)
+            input_meta = self.client.recording_metadata(tracks)
+            input_artists = {a for t in tracks for a in input_meta.get(t, {}).get('artist_mbids', [])}
+            for idx, seed in enumerate(tracks):
+                weight = 1.0 / (1 + (n - 1 - idx))  # latest track = 1, the one before = 1/2, ...
+                seed_artists = input_meta.get(seed, {}).get('artist_mbids', [])
+                if seed_artists:
+                    seeds.append((weight, seed_artists[0], input_meta[seed]['artist'], seed))
+        else:
+            blocked = set(exclude)
+            n = len(artist_seeds)
+            input_artists = set(artist_seeds)
+            for idx, artist in enumerate(artist_seeds):
+                seeds.append((1.0 / (1 + (n - 1 - idx)), artist, '', artist))
 
         sim, source, pop = {}, {}, {}
-        for idx, seed in enumerate(tracks):
-            weight = 1.0 / (1 + (n - 1 - idx))  # latest track = 1, the one before = 1/2, ...
-            seed_artists = input_meta.get(seed, {}).get('artist_mbids', [])
-            if not seed_artists:
-                continue
+        for weight, seed_artist, seed_name, seed in seeds:
             # the seed artist itself counts as fully similar; the diversity penalty handles repeats
-            related = [{'mbid': seed_artists[0], 'score': 1.0, 'name': input_meta[seed]['artist']}]
-            sims = self.client.similar_artists(seed_artists[0], limit=n_artists)
+            related = [{'mbid': seed_artist, 'score': 1.0, 'name': seed_name}]
+            sims = self.client.similar_artists(seed_artist, limit=n_artists)
             top = max((s['score'] for s in sims), default=1.0) or 1.0
             related += [{**s, 'score': s['score'] / top} for s in sims]
             for art in related:
@@ -140,7 +156,7 @@ class ListenBrainzPoolStrategy:
                         source[r['mbid']] = art['name'] or seed
                     if popularity > pop.get(r['mbid'], {}).get('popularity', -1.0):
                         pop[r['mbid']] = {'popularity': popularity, 'listens': r['listens'],
-                                          'pop_artist': art['name'] or ''}
+                                          'pop_artist': art['name'] or '', 'pop_artist_mbid': art['mbid']}
         if not sim:
             return None
 
@@ -174,8 +190,8 @@ class PopularityStrategy(ListenBrainzPoolStrategy):
     """
     name = 'popularity'
 
-    def rank(self, tracks, preferences, exclude):
-        found = self.candidate_pool(tracks, preferences, exclude)
+    def rank(self, tracks, preferences, exclude, artist_seeds=None):
+        found = self.candidate_pool(tracks, preferences, exclude, artist_seeds)
         if found is None:
             return []
         pool, info = found
@@ -188,6 +204,7 @@ class PopularityStrategy(ListenBrainzPoolStrategy):
             else:
                 reason = f"{c['popularity']:.0%} of the listens of {artist}'s most listened recording"
             rows.append({'id': mbid, 'title': m['title'], 'artist': m['artist'],
+                         'artist_mbids': m['artist_mbids'] or [c['pop_artist_mbid']],
                          'score': round(c['popularity'], 3), 'reasons': [reason],
                          '_key': (c['popularity'], c['listens'])})
         rows.sort(key=lambda r: r['_key'], reverse=True)  # stable: equal keys keep pool order
@@ -209,9 +226,9 @@ class SimilarityStrategy(ListenBrainzPoolStrategy):
     name = 'similarity'
     ARTIST_TAG_FACTOR = 0.5  # an artist-level tag is weaker evidence than a recording-level one
 
-    def rank(self, tracks, preferences, exclude):
+    def rank(self, tracks, preferences, exclude, artist_seeds=None):
         w_s, w_t, w_r = scoring_weights()  # validated before any upstream call
-        found = self.candidate_pool(tracks, preferences, exclude)
+        found = self.candidate_pool(tracks, preferences, exclude, artist_seeds)
         if found is None:
             return []
         pool, info = found
@@ -247,10 +264,11 @@ class SimilarityStrategy(ListenBrainzPoolStrategy):
             reasons = [reason for value, reason in terms if value != 0]
             if not reasons:
                 reasons = ['no weighted term contributed (all applicable weights are 0)']
-            ranked.append((score, mbid, m, reasons))
+            ranked.append((score, mbid, m, reasons, m['artist_mbids'] or [c['pop_artist_mbid']]))
         ranked.sort(key=lambda r: r[0], reverse=True)
-        return [{'id': mbid, 'title': m['title'], 'artist': m['artist'],
-                 'score': round(score, 3), 'reasons': reasons} for score, mbid, m, reasons in ranked]
+        return [{'id': mbid, 'title': m['title'], 'artist': m['artist'], 'artist_mbids': artist_mbids,
+                 'score': round(score, 3), 'reasons': reasons}
+                for score, mbid, m, reasons, artist_mbids in ranked]
 
 
 # Strategies that need the ListenBrainz client, by NEXTTRACK_STRATEGY name.

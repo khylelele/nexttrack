@@ -115,7 +115,7 @@ class ResponseShapeTests(SimpleTestCase):
                           (SimilarityStrategy(world()), ['seed'])):
             with self.subTest(strategy=s.name):
                 for row in s.rank(tracks, PREFS, []):
-                    self.assertEqual(set(row), {'id', 'title', 'artist', 'score', 'reasons'})
+                    self.assertEqual(set(row), {'id', 'title', 'artist', 'artist_mbids', 'score', 'reasons'})
 
 
 class RegistrationTests(SimpleTestCase):
